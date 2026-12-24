@@ -1,0 +1,91 @@
+name: Blender Render (parallel)
+
+on:
+  workflow_dispatch:
+    inputs:
+      blend_file:
+        description: "Path to .blend file in repo"
+        required: true
+        default: "scene.blend"
+      start_frame:
+        description: "First frame"
+        required: true
+        default: "1"
+      end_frame:
+        description: "Last frame"
+        required: true
+        default: "240"
+      chunks:
+        description: "Parallel jobs (1-20)"
+        required: true
+        default: "20"
+      blender_version:
+        description: "Blender version"
+        required: true
+        default: "5.3.1"
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute frame range for this chunk
+        id: range
+        run: |
+          START=${{ inputs.start_frame }}
+          END=${{ inputs.end_frame }}
+          CHUNKS=${{ inputs.chunks }}
+          IDX=${{ matrix.chunk }}
+          if [ "$IDX" -ge "$CHUNKS" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          TOTAL=$((END - START + 1))
+          PER=$(( (TOTAL + CHUNKS - 1) / CHUNKS ))
+          S=$((START + IDX * PER))
+          E=$((S + PER - 1))
+          if [ "$E" -gt "$END" ]; then E=$END; fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "s=$S" >> "$GITHUB_OUTPUT"
+          echo "e=$E" >> "$GITHUB_OUTPUT"
+          echo "Chunk $IDX renders frames $S-$E"
+
+      - name: Cache Blender
+        if: steps.range.outputs.skip == 'false'
+        uses: actions/cache@v4
+        with:
+          path: blender
+          key: blender-${{ inputs.blender_version }}-linux-x64
+
+      - name: Download Blender
+        if: steps.range.outputs.skip == 'false'
+        run: |
+          if [ ! -x blender/blender ]; then
+            V=${{ inputs.blender_version }}
+            SERIES=$(echo "$V" | cut -d. -f1,2)
+            curl -L -o blender.tar.xz "https://download.blender.org/release/Blender${SERIES}/blender-${V}-linux-x64.tar.xz"
+            mkdir -p blender
+            tar -xf blender.tar.xz -C blender --strip-components=1
+          fi
+          ./blender/blender --version
+
+      - name: Render frames
+        if: steps.range.outputs.skip == 'false'
+        run: |
+          mkdir -p frames
+          ./blender/blender -b "${{ inputs.blend_file }}" \
+            -o "frames/f_####" -F PNG \
+            -s ${{ steps.range.outputs.s }} -e ${{ steps.range.outputs.e }} -a
+
+      - name: Upload frames
+        if: steps.range.outputs.skip == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: frames-${{ steps.range.outputs.s }}-${{ steps.range.outputs.e }}
+          path: frames/
+          retention-days: 7
